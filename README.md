@@ -1,5 +1,7 @@
 # Cinema Ticket Booking System — Backend
 
+ภาษาไทย: [README.th.md](README.th.md)
+
 Go + Gin + MongoDB + Redis backend for a cinema seat booking system with
 real-time seat maps (WebSocket), Google/JWT auth, an async booking-events
 queue (Redis Streams), and an admin dashboard.
