@@ -132,3 +132,47 @@ func (h *Handler) ListAuditLogs(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{"audit_logs": logs})
 }
+
+// updateUserRoleRequest is the payload for PUT /admin/users/:id/role.
+type updateUserRoleRequest struct {
+	Role model.Role `json:"role" binding:"required,oneof=USER ADMIN"`
+}
+
+// UpdateUserRole handles PUT /admin/users/:id/role — promotes or demotes a
+// user's role. Admin-only (RequireRole in main.go), which means the very
+// first admin account can't be created through the API at all: it has to
+// be set directly in MongoDB once, and every admin after that can be
+// granted through this endpoint instead of touching the database again.
+func (h *Handler) UpdateUserRole(c *gin.Context) {
+	id, err := bson.ObjectIDFromHex(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user id"})
+		return
+	}
+
+	var req updateUserRoleRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	result, err := h.Users.UpdateOne(c.Request.Context(),
+		bson.M{"_id": id},
+		bson.M{"$set": bson.M{"role": req.Role}},
+	)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if result.MatchedCount == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
+		return
+	}
+
+	var user model.User
+	if err := h.Users.FindOne(c.Request.Context(), bson.M{"_id": id}).Decode(&user); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"user": user})
+}

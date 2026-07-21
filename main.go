@@ -106,9 +106,10 @@ func main() {
 	r.PUT("/users/:id", auth.RequireAuth(), h.UpdateUser)
 	r.DELETE("/users/:id", h.DeleteUser)
 
-	r.POST("/movies", h.CreateMovie)
+	r.POST("/movies", auth.RequireAuth(), auth.RequireRole(model.RoleAdmin), h.CreateMovie)
 	r.GET("/movies", h.ListMovies)
-	r.DELETE("/movies/:id", h.DeleteMovie)
+	r.PUT("/movies/:id", auth.RequireAuth(), auth.RequireRole(model.RoleAdmin), h.UpdateMovie)
+	r.DELETE("/movies/:id", auth.RequireAuth(), auth.RequireRole(model.RoleAdmin), h.DeleteMovie)
 
 	r.POST("/showtimes", h.CreateShowtime)
 	r.GET("/showtimes", h.ListShowtimes)
@@ -123,6 +124,7 @@ func main() {
 	// Admin Dashboard
 	r.GET("/admin/bookings", auth.RequireAuth(), auth.RequireRole(model.RoleAdmin), h.ListBookings)
 	r.GET("/admin/audit-logs", auth.RequireAuth(), auth.RequireRole(model.RoleAdmin), h.ListAuditLogs)
+	r.PUT("/admin/users/:id/role", auth.RequireAuth(), auth.RequireRole(model.RoleAdmin), h.UpdateUserRole)
 
 	// Dev/demo-only: wipes all Mongo collections and flushes Redis.
 	r.DELETE("/admin/reset", auth.RequireAuth(), auth.RequireRole(model.RoleAdmin), h.ResetAll)
