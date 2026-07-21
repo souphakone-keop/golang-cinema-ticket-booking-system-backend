@@ -71,9 +71,8 @@ func (h *Handler) ListSeats(c *gin.Context) {
 // Everyone else gets a 409 Conflict immediately — no double booking
 // possible.
 //
-// NOTE: user_id is passed in the request body for now since we haven't
-// wired up Google OAuth yet. Once auth is added, this should come from the
-// authenticated JWT instead of trusting the client.
+// Requires auth.RequireAuth(): the caller's identity comes from their JWT
+// (set in context by the middleware), never from the request body.
 func (h *Handler) LockSeat(c *gin.Context) {
 	seatID := c.Param("seatId")
 	seatOID, err := bson.ObjectIDFromHex(seatID)
@@ -82,16 +81,10 @@ func (h *Handler) LockSeat(c *gin.Context) {
 		return
 	}
 
-	var input struct {
-		UserID string `json:"user_id" binding:"required"`
-	}
-	if err := c.ShouldBindJSON(&input); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-	userOID, err := bson.ObjectIDFromHex(input.UserID)
+	userID := c.GetString("user_id")
+	userOID, err := bson.ObjectIDFromHex(userID)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user_id"})
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid user in token"})
 		return
 	}
 
@@ -108,7 +101,7 @@ func (h *Handler) LockSeat(c *gin.Context) {
 
 	// Step 1: try to acquire the Redis lock. This is the atomic part that
 	// actually prevents double booking under concurrent requests.
-	if err := lock.AcquireSeatLock(c.Request.Context(), h.Redis, seatID, input.UserID); err != nil {
+	if err := lock.AcquireSeatLock(c.Request.Context(), h.Redis, seatID, userID); err != nil {
 		// Log the failed attempt for the Audit Log requirement
 		h.Audit.InsertOne(c.Request.Context(), model.AuditLog{
 			EventType: model.EventSystemError,
@@ -138,7 +131,7 @@ func (h *Handler) LockSeat(c *gin.Context) {
 	if err != nil {
 		// roll back the redis lock if mongo update failed, so the seat
 		// doesn't get stuck showing as locked with nothing behind it
-		lock.ReleaseSeatLock(c.Request.Context(), h.Redis, seatID, input.UserID)
+		lock.ReleaseSeatLock(c.Request.Context(), h.Redis, seatID, userID)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -164,13 +157,7 @@ func (h *Handler) UnlockSeat(c *gin.Context) {
 		return
 	}
 
-	var input struct {
-		UserID string `json:"user_id" binding:"required"`
-	}
-	if err := c.ShouldBindJSON(&input); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
+	userID := c.GetString("user_id")
 
 	// Fetch the seat first so we know which showtime's WebSocket room to
 	// broadcast to, and can log a proper audit entry below.
@@ -180,7 +167,7 @@ func (h *Handler) UnlockSeat(c *gin.Context) {
 		return
 	}
 
-	if err := lock.ReleaseSeatLock(c.Request.Context(), h.Redis, seatID, input.UserID); err != nil {
+	if err := lock.ReleaseSeatLock(c.Request.Context(), h.Redis, seatID, userID); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -197,7 +184,7 @@ func (h *Handler) UnlockSeat(c *gin.Context) {
 	// Audit Log requirement: record that this seat was released. This was
 	// previously missing even though EventSeatReleased was already defined
 	// in the model.
-	userOID, uidErr := bson.ObjectIDFromHex(input.UserID)
+	userOID, uidErr := bson.ObjectIDFromHex(userID)
 	auditEntry := model.AuditLog{
 		EventType: model.EventSeatReleased,
 		SeatID:    &seatOID,

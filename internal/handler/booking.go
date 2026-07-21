@@ -1,7 +1,10 @@
 package handler
 
 import (
+	"log"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -9,17 +12,17 @@ import (
 
 	"go-mongo-demo/internal/lock"
 	"go-mongo-demo/internal/model"
+	"go-mongo-demo/internal/mq"
 )
 
 // ConfirmBooking handles POST /bookings/confirm — step 4 (success case) of
 // the Booking Flow: simulate a successful payment, then permanently change
 // the seat(s) from LOCKED to BOOKED and create a booking record.
 //
-// NOTE: like the lock endpoint, user_id comes from the request body for now
-// until Google OAuth is wired up.
+// Requires auth.RequireAuth(): the caller's identity comes from their JWT
+// (set in context by the middleware), never from the request body.
 func (h *Handler) ConfirmBooking(c *gin.Context) {
 	var input struct {
-		UserID     string   `json:"user_id" binding:"required"`
 		ShowtimeID string   `json:"showtime_id" binding:"required"`
 		SeatIDs    []string `json:"seat_ids" binding:"required"`
 	}
@@ -28,9 +31,10 @@ func (h *Handler) ConfirmBooking(c *gin.Context) {
 		return
 	}
 
-	userOID, err := bson.ObjectIDFromHex(input.UserID)
+	userID := c.GetString("user_id")
+	userOID, err := bson.ObjectIDFromHex(userID)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user_id"})
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid user in token"})
 		return
 	}
 	showtimeOID, err := bson.ObjectIDFromHex(input.ShowtimeID)
@@ -81,7 +85,7 @@ func (h *Handler) ConfirmBooking(c *gin.Context) {
 	// payment screen, reject the whole booking rather than partially
 	// confirm it.
 	for _, seatID := range input.SeatIDs {
-		ownedByMe, err := lock.IsSeatLockedByUser(c.Request.Context(), h.Redis, seatID, input.UserID)
+		ownedByMe, err := lock.IsSeatLockedByUser(c.Request.Context(), h.Redis, seatID, userID)
 		if err != nil || !ownedByMe {
 			c.JSON(http.StatusConflict, gin.H{"error": "seat lock expired or not held by you for seat " + seatID + ", please select again"})
 			return
@@ -117,7 +121,7 @@ func (h *Handler) ConfirmBooking(c *gin.Context) {
 
 	// Release the Redis lock and mark each seat BOOKED permanently
 	for i, seatID := range input.SeatIDs {
-		lock.ReleaseSeatLock(c.Request.Context(), h.Redis, seatID, input.UserID)
+		lock.ReleaseSeatLock(c.Request.Context(), h.Redis, seatID, userID)
 
 		seatOID := seatOIDs[i]
 		h.Seats.UpdateOne(c.Request.Context(),
@@ -138,6 +142,20 @@ func (h *Handler) ConfirmBooking(c *gin.Context) {
 		})
 
 		h.broadcastSeatStatus(showtimeOID.Hex(), seatID, seatByID[seatOID].SeatCode, model.SeatBooked)
+	}
+
+	// Publish to the booking_events stream so notification/receipt work
+	// happens asynchronously in the mq consumer instead of blocking this
+	// response. Best-effort: a publish failure shouldn't fail a booking
+	// that already succeeded, so just log it.
+	if err := mq.PublishBookingConfirmed(c.Request.Context(), h.Redis, mq.BookingConfirmedEvent{
+		BookingID:  bookingOID.Hex(),
+		UserID:     userID,
+		ShowtimeID: showtimeOID.Hex(),
+		SeatIDs:    strings.Join(input.SeatIDs, ","),
+		TotalPrice: strconv.FormatFloat(totalPrice, 'f', 2, 64),
+	}); err != nil {
+		log.Println("mq: failed to publish booking_confirmed event:", err)
 	}
 
 	c.JSON(http.StatusOK, gin.H{

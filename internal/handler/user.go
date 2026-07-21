@@ -8,6 +8,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"golang.org/x/crypto/bcrypt"
 
+	"go-mongo-demo/internal/auth"
 	"go-mongo-demo/internal/model"
 )
 
@@ -15,15 +16,17 @@ import (
 // plaintext over HTTPS and is hashed before anything touches MongoDB, so
 // the raw value never gets persisted.
 type createUserRequest struct {
-	Email     string     `json:"email" binding:"required,email"`
-	Name      string     `json:"name" binding:"required"`
-	AvatarURL string     `json:"avatar_url"`
-	Password  string     `json:"password" binding:"required,min=8"`
-	Role      model.Role `json:"role"`
+	Email     string `json:"email" binding:"required,email"`
+	Name      string `json:"name" binding:"required"`
+	AvatarURL string `json:"avatar_url"`
+	Password  string `json:"password" binding:"required,min=8"`
 }
 
 // CreateUser handles POST /users — creates a new user document in MongoDB,
-// hashing the submitted password with bcrypt before storing it.
+// hashing the submitted password with bcrypt before storing it. Role is
+// always USER: self-signup must never let a client grant itself ADMIN.
+// Promoting a user to ADMIN has to happen out-of-band (e.g. directly in the
+// database by someone who already has admin access).
 func (h *Handler) CreateUser(c *gin.Context) {
 	var req createUserRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -43,7 +46,7 @@ func (h *Handler) CreateUser(c *gin.Context) {
 		AvatarURL:    req.AvatarURL,
 		Provider:     "password",
 		PasswordHash: string(hash),
-		Role:         req.Role,
+		Role:         model.RoleUser,
 		CreatedAt:    time.Now(),
 	}
 
@@ -52,7 +55,14 @@ func (h *Handler) CreateUser(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusCreated, gin.H{"message": "user created successfully", "inserted_id": result.InsertedID})
+	user.ID = result.InsertedID.(bson.ObjectID)
+
+	token, err := auth.GenerateToken(user.ID, user.Role)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{"message": "user created successfully", "token": token, "user": user})
 }
 
 // ListUsers handles GET /users — returns all user documents from MongoDB.
@@ -83,6 +93,94 @@ func (h *Handler) GetUser(c *gin.Context) {
 	var user model.User
 	if err := h.Users.FindOne(c.Request.Context(), bson.M{"_id": id}).Decode(&user); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"user": user})
+}
+
+// updateUserRequest is the payload for PUT /users/:id. Every field is
+// optional (partial update) — name/avatar_url update the profile,
+// current_password+password change the password. Email, role, and provider
+// are intentionally absent: this endpoint can never change them.
+type updateUserRequest struct {
+	Name            *string `json:"name"`
+	AvatarURL       *string `json:"avatar_url"`
+	CurrentPassword string  `json:"current_password"`
+	Password        string  `json:"password"`
+}
+
+// UpdateUser handles PUT /users/:id — lets a logged-in user edit their own
+// name/avatar and/or change their password. The :id in the path must match
+// the caller's own JWT user_id (self-service only, not an admin endpoint),
+// otherwise any user could edit anyone else's account (IDOR).
+func (h *Handler) UpdateUser(c *gin.Context) {
+	id, err := bson.ObjectIDFromHex(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user id"})
+		return
+	}
+	if c.GetString("user_id") != id.Hex() {
+		c.JSON(http.StatusForbidden, gin.H{"error": "you can only edit your own account"})
+		return
+	}
+
+	var req updateUserRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	var user model.User
+	if err := h.Users.FindOne(c.Request.Context(), bson.M{"_id": id}).Decode(&user); err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
+		return
+	}
+
+	set := bson.M{}
+	if req.Name != nil {
+		set["name"] = *req.Name
+	}
+	if req.AvatarURL != nil {
+		set["avatar_url"] = *req.AvatarURL
+	}
+
+	if req.Password != "" {
+		if user.Provider != "password" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "this account signs in via " + user.Provider + " and has no password to change"})
+			return
+		}
+		if req.CurrentPassword == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "current_password is required to set a new password"})
+			return
+		}
+		if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.CurrentPassword)); err != nil {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "current password is incorrect"})
+			return
+		}
+		if len(req.Password) < 8 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "password must be at least 8 characters"})
+			return
+		}
+		hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		set["password_hash"] = string(hash)
+	}
+
+	if len(set) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "no fields to update"})
+		return
+	}
+
+	if _, err := h.Users.UpdateOne(c.Request.Context(), bson.M{"_id": id}, bson.M{"$set": set}); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	if err := h.Users.FindOne(c.Request.Context(), bson.M{"_id": id}).Decode(&user); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"user": user})

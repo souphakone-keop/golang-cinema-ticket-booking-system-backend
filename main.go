@@ -9,8 +9,11 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
 
+	"go-mongo-demo/internal/auth"
 	"go-mongo-demo/internal/db"
 	"go-mongo-demo/internal/handler"
+	"go-mongo-demo/internal/model"
+	"go-mongo-demo/internal/mq"
 	"go-mongo-demo/internal/reaper"
 	"go-mongo-demo/internal/ws"
 )
@@ -59,6 +62,19 @@ func main() {
 	rp := reaper.New(h.Seats, h.Audit, redisClient, hub)
 	go rp.Run(reaperCtx)
 
+	// ----- Booking events consumer (Message Queue) -----
+	// Booking confirmation publishes to a Redis Stream instead of doing
+	// notification work inline; this consumer processes those events in
+	// the background. See internal/mq for why Redis Streams over adding a
+	// new broker.
+	if err := mq.EnsureConsumerGroup(context.Background(), redisClient); err != nil {
+		log.Fatal("failed to set up booking_events consumer group: ", err)
+	}
+	mqCtx, stopMQ := context.WithCancel(context.Background())
+	defer stopMQ()
+	consumer := &mq.Consumer{Redis: redisClient, Name: "worker-1"}
+	go consumer.Run(mqCtx, mq.NotifyBookingConfirmed)
+
 	// ----- Routes -----
 	r := gin.Default()
 
@@ -69,7 +85,7 @@ func main() {
 	r.Use(func(c *gin.Context) {
 		c.Header("Access-Control-Allow-Origin", "*")
 		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		c.Header("Access-Control-Allow-Headers", "Content-Type")
+		c.Header("Access-Control-Allow-Headers", "Content-Type, Authorization")
 		if c.Request.Method == http.MethodOptions {
 			c.AbortWithStatus(http.StatusNoContent)
 			return
@@ -81,9 +97,13 @@ func main() {
 		c.JSON(http.StatusOK, gin.H{"message": "Welcome to the Cinema Ticket Booking System API"})
 	})
 
+	r.POST("/auth/google", h.GoogleLogin)
+	r.POST("/auth/login", h.Login)
+
 	r.POST("/users", h.CreateUser)
 	r.GET("/users", h.ListUsers)
 	r.GET("/users/:id", h.GetUser)
+	r.PUT("/users/:id", auth.RequireAuth(), h.UpdateUser)
 	r.DELETE("/users/:id", h.DeleteUser)
 
 	r.POST("/movies", h.CreateMovie)
@@ -95,13 +115,17 @@ func main() {
 
 	r.POST("/seats", h.CreateSeat)
 	r.GET("/showtimes/:showtimeId/seats", h.ListSeats)
-	r.POST("/seats/:seatId/lock", h.LockSeat)
-	r.POST("/seats/:seatId/unlock", h.UnlockSeat)
+	r.POST("/seats/:seatId/lock", auth.RequireAuth(), h.LockSeat)
+	r.POST("/seats/:seatId/unlock", auth.RequireAuth(), h.UnlockSeat)
 
-	r.POST("/bookings/confirm", h.ConfirmBooking)
+	r.POST("/bookings/confirm", auth.RequireAuth(), h.ConfirmBooking)
+
+	// Admin Dashboard
+	r.GET("/admin/bookings", auth.RequireAuth(), auth.RequireRole(model.RoleAdmin), h.ListBookings)
+	r.GET("/admin/audit-logs", auth.RequireAuth(), auth.RequireRole(model.RoleAdmin), h.ListAuditLogs)
 
 	// Dev/demo-only: wipes all Mongo collections and flushes Redis.
-	r.DELETE("/admin/reset", h.ResetAll)
+	r.DELETE("/admin/reset", auth.RequireAuth(), auth.RequireRole(model.RoleAdmin), h.ResetAll)
 
 	// Real-time seat map: clients connect here per showtime and receive a
 	// SeatUpdate message every time a seat's status changes.
