@@ -143,6 +143,10 @@ func (h *Handler) LockSeat(c *gin.Context) {
 		return
 	}
 
+	// Tell everyone else watching this showtime's seat map that this seat
+	// just went LOCKED, in real time.
+	h.broadcastSeatStatus(seat.ShowtimeID.Hex(), seatID, seat.SeatCode, model.SeatLocked)
+
 	c.JSON(http.StatusOK, gin.H{
 		"message":    "seat locked for 5 minutes",
 		"seat_id":    seatID,
@@ -168,6 +172,14 @@ func (h *Handler) UnlockSeat(c *gin.Context) {
 		return
 	}
 
+	// Fetch the seat first so we know which showtime's WebSocket room to
+	// broadcast to, and can log a proper audit entry below.
+	var seat model.Seat
+	if err := h.Seats.FindOne(c.Request.Context(), bson.M{"_id": seatOID}).Decode(&seat); err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "seat not found"})
+		return
+	}
+
 	if err := lock.ReleaseSeatLock(c.Request.Context(), h.Redis, seatID, input.UserID); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -181,6 +193,23 @@ func (h *Handler) UnlockSeat(c *gin.Context) {
 			"$unset": bson.M{"locked_by": "", "locked_at": "", "lock_expires_at": ""},
 		},
 	)
+
+	// Audit Log requirement: record that this seat was released. This was
+	// previously missing even though EventSeatReleased was already defined
+	// in the model.
+	userOID, uidErr := bson.ObjectIDFromHex(input.UserID)
+	auditEntry := model.AuditLog{
+		EventType: model.EventSeatReleased,
+		SeatID:    &seatOID,
+		Message:   "seat released by user before payment",
+		CreatedAt: now,
+	}
+	if uidErr == nil {
+		auditEntry.UserID = &userOID
+	}
+	h.Audit.InsertOne(c.Request.Context(), auditEntry)
+
+	h.broadcastSeatStatus(seat.ShowtimeID.Hex(), seatID, seat.SeatCode, model.SeatAvailable)
 
 	c.JSON(http.StatusOK, gin.H{"message": "seat released"})
 }

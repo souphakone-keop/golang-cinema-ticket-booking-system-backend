@@ -66,11 +66,13 @@ func (h *Handler) ConfirmBooking(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "one or more seat ids do not exist"})
 		return
 	}
+	seatByID := make(map[bson.ObjectID]model.Seat, len(seats))
 	for _, s := range seats {
 		if s.ShowtimeID != showtimeOID {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "seat " + s.ID.Hex() + " does not belong to this showtime"})
 			return
 		}
+		seatByID[s.ID] = s
 	}
 
 	// Verify we still hold the lock on EVERY seat, and that it's held by
@@ -134,6 +136,8 @@ func (h *Handler) ConfirmBooking(c *gin.Context) {
 			Message:   "booking confirmed successfully",
 			CreatedAt: now,
 		})
+
+		h.broadcastSeatStatus(showtimeOID.Hex(), seatID, seatByID[seatOID].SeatCode, model.SeatBooked)
 	}
 
 	c.JSON(http.StatusOK, gin.H{

@@ -42,3 +42,25 @@ func (h *Handler) ListMovies(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{"movies": movies})
 }
+
+// DeleteMovie handles DELETE /movies/:id — removes a movie document by its
+// ID.
+func (h *Handler) DeleteMovie(c *gin.Context) {
+	id, err := bson.ObjectIDFromHex(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid movie id"})
+		return
+	}
+
+	result, err := h.Movies.DeleteOne(c.Request.Context(), bson.M{"_id": id})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if result.DeletedCount == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "movie not found"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "movie deleted successfully"})
+}

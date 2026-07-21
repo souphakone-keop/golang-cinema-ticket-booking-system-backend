@@ -41,14 +41,15 @@ const (
 )
 
 type User struct {
-	ID         bson.ObjectID `bson:"_id,omitempty" json:"id"`
-	Email      string        `bson:"email" json:"email"`
-	Name       string        `bson:"name" json:"name"`
-	AvatarURL  string        `bson:"avatar_url" json:"avatar_url"`
-	Provider   string        `bson:"provider" json:"provider"`
-	ProviderID string        `bson:"provider_id" json:"-"`
-	Role       Role          `bson:"role" json:"role"`
-	CreatedAt  time.Time     `bson:"created_at" json:"created_at"`
+	ID           bson.ObjectID `bson:"_id,omitempty" json:"id"`
+	Email        string        `bson:"email" json:"email"`
+	Name         string        `bson:"name" json:"name"`
+	AvatarURL    string        `bson:"avatar_url" json:"avatar_url"`
+	Provider     string        `bson:"provider" json:"provider"`
+	ProviderID   string        `bson:"provider_id" json:"-"`
+	PasswordHash string        `bson:"password_hash" json:"-"`
+	Role         Role          `bson:"role" json:"role"`
+	CreatedAt    time.Time     `bson:"created_at" json:"created_at"`
 }
 
 type Movie struct {
