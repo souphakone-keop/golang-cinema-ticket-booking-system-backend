@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -11,13 +12,28 @@ import (
 
 // CreateShowtime handles POST /showtimes — creates a new showtime document
 // (helper for manual testing/seeding, same pattern as CreateMovie /
-// CreateSeat). showtime_duration_min is never taken from the request body:
-// it's looked up from the referenced movie's duration_min and copied in
-// server-side, so it can't drift from the source of truth at creation time.
+// CreateSeat).
+//
+// showtime_duration_min is never taken from the request body: it's looked
+// up from the referenced movie's duration_min and copied in server-side.
+// end_time is likewise always derived as start_time + duration — any
+// end_time in the request body is ignored — so the overlap check below is
+// checking against a value that can't be spoofed by the client to dodge
+// it. If the resulting [start_time, end_time) window overlaps another
+// showtime already scheduled in the same hall, the request is rejected
+// with 409 rather than silently double-booking the hall.
 func (h *Handler) CreateShowtime(c *gin.Context) {
 	var showtime model.Showtime
 	if err := c.ShouldBindJSON(&showtime); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if showtime.HallName == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "hall_name is required"})
+		return
+	}
+	if showtime.StartTime.IsZero() {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "start_time is required"})
 		return
 	}
 
@@ -27,6 +43,25 @@ func (h *Handler) CreateShowtime(c *gin.Context) {
 		return
 	}
 	showtime.ShowtimeDurationMin = movie.DurationMin
+	showtime.EndTime = showtime.StartTime.Add(time.Duration(movie.DurationMin) * time.Minute)
+
+	// Two [start, end) ranges overlap iff each starts before the other
+	// ends. Same hall, any status — a showtime doesn't get deleted just
+	// because nobody booked it yet.
+	overlap := bson.M{
+		"hall_name":  showtime.HallName,
+		"start_time": bson.M{"$lt": showtime.EndTime},
+		"end_time":   bson.M{"$gt": showtime.StartTime},
+	}
+	count, err := h.Showtimes.CountDocuments(c.Request.Context(), overlap)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if count > 0 {
+		c.JSON(http.StatusConflict, gin.H{"error": "this hall already has a showtime scheduled in that time range"})
+		return
+	}
 
 	result, err := h.Showtimes.InsertOne(c.Request.Context(), showtime)
 	if err != nil {
