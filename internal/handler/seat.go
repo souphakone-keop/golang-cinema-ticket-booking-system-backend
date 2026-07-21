@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -40,6 +41,69 @@ func (h *Handler) CreateSeat(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{"message": "seat created", "inserted_id": result.InsertedID})
+}
+
+// GenerateSeats handles POST /showtimes/:showtimeId/seats/generate — bulk
+// creates the seat grid for a showtime from its own TotalRows/TotalColumns
+// (set when the showtime was created), instead of the caller having to hit
+// CreateSeat once per seat. Admin-only (see RequireRole in main.go).
+//
+// Rows are lettered A, B, C... (capped at 26 — TotalRows > 26 would need
+// AA/AB-style double letters, which isn't implemented). Columns are
+// numbered 1..TotalColumns. So a 2-row/3-column showtime generates
+// A1, A2, A3, B1, B2, B3.
+func (h *Handler) GenerateSeats(c *gin.Context) {
+	showtimeID, err := bson.ObjectIDFromHex(c.Param("showtimeId"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid showtime id"})
+		return
+	}
+
+	var showtime model.Showtime
+	if err := h.Showtimes.FindOne(c.Request.Context(), bson.M{"_id": showtimeID}).Decode(&showtime); err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "showtime not found"})
+		return
+	}
+
+	if showtime.TotalRows <= 0 || showtime.TotalColumns <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "showtime has no total_rows/total_columns set"})
+		return
+	}
+	if showtime.TotalRows > 26 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "total_rows > 26 is not supported (single-letter rows only)"})
+		return
+	}
+
+	existing, err := h.Seats.CountDocuments(c.Request.Context(), bson.M{"showtime_id": showtimeID})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if existing > 0 {
+		c.JSON(http.StatusConflict, gin.H{"error": "seats already exist for this showtime"})
+		return
+	}
+
+	now := time.Now()
+	docs := make([]interface{}, 0, showtime.TotalRows*showtime.TotalColumns)
+	for row := 0; row < showtime.TotalRows; row++ {
+		rowLetter := string(rune('A' + row))
+		for col := 1; col <= showtime.TotalColumns; col++ {
+			docs = append(docs, model.Seat{
+				ShowtimeID: showtimeID,
+				SeatCode:   rowLetter + strconv.Itoa(col),
+				Status:     model.SeatAvailable,
+				UpdatedAt:  now,
+			})
+		}
+	}
+
+	result, err := h.Seats.InsertMany(c.Request.Context(), docs)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{"message": "seats generated", "count": len(result.InsertedIDs)})
 }
 
 // ListSeats handles GET /showtimes/:showtimeId/seats — returns the seat map

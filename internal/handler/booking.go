@@ -15,6 +15,39 @@ import (
 	"go-mongo-demo/internal/mq"
 )
 
+// ListMyBookings handles GET /bookings/me — returns the caller's own
+// bookings (enriched with showtime/seat/user info, same shape as
+// /admin/bookings). Unlike the admin endpoint, the user_id filter is
+// always the caller's own JWT user_id — never client-supplied — so a
+// regular USER can only ever see their own booking history.
+func (h *Handler) ListMyBookings(c *gin.Context) {
+	userOID, err := bson.ObjectIDFromHex(c.GetString("user_id"))
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid user in token"})
+		return
+	}
+
+	cursor, err := h.Bookings.Find(c.Request.Context(), bson.M{"user_id": userOID})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	defer cursor.Close(c.Request.Context())
+
+	var bookings []model.Booking
+	if err := cursor.All(c.Request.Context(), &bookings); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	enriched, err := h.enrichBookings(c.Request.Context(), bookings)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"bookings": enriched})
+}
+
 // ConfirmBooking handles POST /bookings/confirm — step 4 (success case) of
 // the Booking Flow: simulate a successful payment, then permanently change
 // the seat(s) from LOCKED to BOOKED and create a booking record.

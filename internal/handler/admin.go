@@ -96,7 +96,145 @@ func (h *Handler) ListBookings(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"bookings": bookings})
+
+	enriched, err := h.enrichBookings(c.Request.Context(), bookings)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"bookings": enriched})
+}
+
+// enrichedBooking is a Booking with the human-readable fields the admin
+// dashboard needs (username, showtime time, seat codes) attached, so the
+// frontend doesn't have to make 3 more requests per row to resolve IDs.
+type enrichedBooking struct {
+	model.Booking
+	UserName      string    `json:"user_name"`
+	UserEmail     string    `json:"user_email"`
+	ShowtimeStart time.Time `json:"showtime_start_time"`
+	ShowtimeEnd   time.Time `json:"showtime_end_time"`
+	HallName      string    `json:"hall_name"`
+	SeatCodes     []string  `json:"seat_codes"`
+}
+
+// enrichBookings batch-fetches the users/showtimes/seats referenced by a
+// set of bookings (one query per collection via $in, not one query per
+// booking) and joins them in.
+func (h *Handler) enrichBookings(ctx context.Context, bookings []model.Booking) ([]enrichedBooking, error) {
+	userIDSet := map[bson.ObjectID]struct{}{}
+	showtimeIDSet := map[bson.ObjectID]struct{}{}
+	seatIDSet := map[bson.ObjectID]struct{}{}
+	for _, b := range bookings {
+		userIDSet[b.UserID] = struct{}{}
+		showtimeIDSet[b.ShowtimeID] = struct{}{}
+		for _, s := range b.SeatIDs {
+			seatIDSet[s] = struct{}{}
+		}
+	}
+
+	userNames, userEmails, err := h.fetchUserLookup(ctx, userIDSet)
+	if err != nil {
+		return nil, err
+	}
+	showtimes, err := h.fetchShowtimeLookup(ctx, showtimeIDSet)
+	if err != nil {
+		return nil, err
+	}
+	seatCodes, err := h.fetchSeatCodeLookup(ctx, seatIDSet)
+	if err != nil {
+		return nil, err
+	}
+
+	result := make([]enrichedBooking, 0, len(bookings))
+	for _, b := range bookings {
+		eb := enrichedBooking{
+			Booking:   b,
+			UserName:  userNames[b.UserID],
+			UserEmail: userEmails[b.UserID],
+			SeatCodes: make([]string, 0, len(b.SeatIDs)),
+		}
+		if st, ok := showtimes[b.ShowtimeID]; ok {
+			eb.ShowtimeStart = st.StartTime
+			eb.ShowtimeEnd = st.EndTime
+			eb.HallName = st.HallName
+		}
+		for _, s := range b.SeatIDs {
+			eb.SeatCodes = append(eb.SeatCodes, seatCodes[s])
+		}
+		result = append(result, eb)
+	}
+	return result, nil
+}
+
+func (h *Handler) fetchUserLookup(ctx context.Context, ids map[bson.ObjectID]struct{}) (names, emails map[bson.ObjectID]string, err error) {
+	names = map[bson.ObjectID]string{}
+	emails = map[bson.ObjectID]string{}
+	if len(ids) == 0 {
+		return names, emails, nil
+	}
+	cursor, err := h.Users.Find(ctx, bson.M{"_id": bson.M{"$in": keys(ids)}})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer cursor.Close(ctx)
+	var users []model.User
+	if err := cursor.All(ctx, &users); err != nil {
+		return nil, nil, err
+	}
+	for _, u := range users {
+		names[u.ID] = u.Name
+		emails[u.ID] = u.Email
+	}
+	return names, emails, nil
+}
+
+func (h *Handler) fetchShowtimeLookup(ctx context.Context, ids map[bson.ObjectID]struct{}) (map[bson.ObjectID]model.Showtime, error) {
+	lookup := map[bson.ObjectID]model.Showtime{}
+	if len(ids) == 0 {
+		return lookup, nil
+	}
+	cursor, err := h.Showtimes.Find(ctx, bson.M{"_id": bson.M{"$in": keys(ids)}})
+	if err != nil {
+		return nil, err
+	}
+	defer cursor.Close(ctx)
+	var showtimes []model.Showtime
+	if err := cursor.All(ctx, &showtimes); err != nil {
+		return nil, err
+	}
+	for _, st := range showtimes {
+		lookup[st.ID] = st
+	}
+	return lookup, nil
+}
+
+func (h *Handler) fetchSeatCodeLookup(ctx context.Context, ids map[bson.ObjectID]struct{}) (map[bson.ObjectID]string, error) {
+	lookup := map[bson.ObjectID]string{}
+	if len(ids) == 0 {
+		return lookup, nil
+	}
+	cursor, err := h.Seats.Find(ctx, bson.M{"_id": bson.M{"$in": keys(ids)}})
+	if err != nil {
+		return nil, err
+	}
+	defer cursor.Close(ctx)
+	var seats []model.Seat
+	if err := cursor.All(ctx, &seats); err != nil {
+		return nil, err
+	}
+	for _, s := range seats {
+		lookup[s.ID] = s.SeatCode
+	}
+	return lookup, nil
+}
+
+func keys(set map[bson.ObjectID]struct{}) []bson.ObjectID {
+	out := make([]bson.ObjectID, 0, len(set))
+	for k := range set {
+		out = append(out, k)
+	}
+	return out
 }
 
 // ListAuditLogs handles GET /admin/audit-logs — read access for the audit

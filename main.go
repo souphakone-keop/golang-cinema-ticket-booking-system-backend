@@ -111,15 +111,18 @@ func main() {
 	r.PUT("/movies/:id", auth.RequireAuth(), auth.RequireRole(model.RoleAdmin), h.UpdateMovie)
 	r.DELETE("/movies/:id", auth.RequireAuth(), auth.RequireRole(model.RoleAdmin), h.DeleteMovie)
 
-	r.POST("/showtimes", h.CreateShowtime)
+	r.POST("/showtimes", auth.RequireAuth(), auth.RequireRole(model.RoleAdmin), h.CreateShowtime)
 	r.GET("/showtimes", h.ListShowtimes)
+	r.DELETE("/showtimes/:id", auth.RequireAuth(), auth.RequireRole(model.RoleAdmin), h.DeleteShowtime)
 
 	r.POST("/seats", h.CreateSeat)
+	r.POST("/showtimes/:showtimeId/seats/generate", auth.RequireAuth(), auth.RequireRole(model.RoleAdmin), h.GenerateSeats)
 	r.GET("/showtimes/:showtimeId/seats", h.ListSeats)
 	r.POST("/seats/:seatId/lock", auth.RequireAuth(), h.LockSeat)
 	r.POST("/seats/:seatId/unlock", auth.RequireAuth(), h.UnlockSeat)
 
 	r.POST("/bookings/confirm", auth.RequireAuth(), h.ConfirmBooking)
+	r.GET("/bookings/me", auth.RequireAuth(), h.ListMyBookings)
 
 	// Admin Dashboard
 	r.GET("/admin/bookings", auth.RequireAuth(), auth.RequireRole(model.RoleAdmin), h.ListBookings)

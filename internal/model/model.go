@@ -71,7 +71,12 @@ type Showtime struct {
 	TotalRows    int           `bson:"total_rows" json:"total_rows"`
 	TotalColumns int           `bson:"total_columns" json:"total_columns"`
 	Price        float64       `bson:"price" json:"price"`
-	CreatedAt    time.Time     `bson:"created_at" json:"created_at"`
+	// ShowtimeDurationMin is copied from the movie's DurationMin when the
+	// showtime is created (see CreateShowtime) — kept on the showtime
+	// itself so the runtime doesn't change retroactively if the movie's
+	// duration is edited later.
+	ShowtimeDurationMin int       `bson:"showtime_duration_min" json:"showtime_duration_min"`
+	CreatedAt           time.Time `bson:"created_at" json:"created_at"`
 }
 
 type Seat struct {
