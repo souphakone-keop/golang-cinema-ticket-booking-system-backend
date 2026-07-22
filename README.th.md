@@ -136,3 +136,20 @@ Background consumer (เริ่มทำงานใน `main.go` ใช้ pa
 - `DELETE /admin/reset` — ล้างข้อมูลทั้งหมด (dev/demo เท่านั้น)
 
 ทั้ง 3 endpoint นี้ต้องมี JWT ที่ authenticate แล้วและเป็น role `ADMIN` เท่านั้น
+
+### Audit log events (`model.EventType`)
+
+ทุกครั้งที่สถานะที่นั่งเปลี่ยน จะมีการเขียนบันทึกลง collection `audit_logs`
+ซึ่งดูได้ผ่าน `GET /admin/audit-logs`:
+
+| Event | เกิดขึ้นเมื่อ | เขียนจาก |
+| --- | --- | --- |
+| `BOOKING_SUCCESS` | การจองสำเร็จและที่นั่งเปลี่ยนเป็น `BOOKED` | `internal/handler/booking.go` |
+| `BOOKING_TIMEOUT` | reaper กวาดที่นั่งที่ lock TTL หมดอายุโดยไม่มีการจ่ายเงิน | `internal/reaper/reaper.go` |
+| `SEAT_RELEASED` | ผู้ใช้กด cancel/unlock ที่นั่งที่ตัวเองถืออยู่เอง | `internal/handler/seat.go` |
+| `SYSTEM_ERROR` | พยายาม acquire lock แต่ล้มเหลวเพราะมีผู้ใช้อีกคนถือ lock ของที่นั่งนั้นอยู่ก่อนแล้ว (แพ้การแข่งขัน `SET NX` ใน Redis) | `internal/handler/seat.go` (`LockSeat`) |
+
+ชื่อ `SYSTEM_ERROR` ค่อนข้างสื่อผิดจาก schema เดิม — จริงๆ ไม่ใช่ error ของ
+server แต่คือ lock conflict ระหว่างผู้ใช้ 2 คนที่จองพร้อมกัน แต่ละ entry
+ยังถูก broadcast แบบ live ให้ admin ผ่าน audit WebSocket hub (`AuditHub`)
+ด้วย

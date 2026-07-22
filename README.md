@@ -141,3 +141,20 @@ no new infrastructure, and the same consumer-group durability guarantees a
 - `DELETE /admin/reset` — wipes all data (dev/demo only)
 
 All three require an authenticated `ADMIN` JWT.
+
+### Audit log events (`model.EventType`)
+
+Every state change to a seat writes an entry to the `audit_logs`
+collection, queryable via `GET /admin/audit-logs`:
+
+| Event | Fires when | Written from |
+| --- | --- | --- |
+| `BOOKING_SUCCESS` | A booking is confirmed and the seat flips to `BOOKED` | `internal/handler/booking.go` |
+| `BOOKING_TIMEOUT` | The reaper reclaims a seat whose lock TTL expired without payment | `internal/reaper/reaper.go` |
+| `SEAT_RELEASED` | A user explicitly cancels/unlocks a seat they were holding | `internal/handler/seat.go` |
+| `SYSTEM_ERROR` | A lock acquisition attempt fails because another user already holds the seat (Redis `SET NX` lost the race) | `internal/handler/seat.go` (`LockSeat`) |
+
+`SYSTEM_ERROR` is a slightly misleading name inherited from the original
+schema — it doesn't indicate an actual server fault, just a lock
+conflict between two concurrent users. Each entry is also pushed live to
+admins over the audit WebSocket hub (`AuditHub`).
