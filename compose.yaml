@@ -1,7 +1,7 @@
 services:
   backend:
     build: .
-    container_name: cinema-backend
+    container_name: golang-cinema-ticket-booking-system-backend
     ports:
       - "8080:8080"
     env_file:
@@ -14,7 +14,7 @@ services:
  
   redis:
     image: redis:7-alpine
-    container_name: cinema-redis
+    container_name: golang-cinema-ticket-booking-system-redis
     ports:
       - "6379:6379"
     healthcheck:
