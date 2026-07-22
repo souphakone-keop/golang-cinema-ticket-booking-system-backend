@@ -112,6 +112,7 @@ func main() {
 	r.DELETE("/movies/:id", auth.RequireAuth(), auth.RequireRole(model.RoleAdmin), h.DeleteMovie)
 
 	r.POST("/showtimes", auth.RequireAuth(), auth.RequireRole(model.RoleAdmin), h.CreateShowtime)
+	r.POST("/showtimes/bulk", auth.RequireAuth(), auth.RequireRole(model.RoleAdmin), h.CreateShowtimesBulk)
 	r.GET("/showtimes", h.ListShowtimes)
 	r.DELETE("/showtimes/:id", auth.RequireAuth(), auth.RequireRole(model.RoleAdmin), h.DeleteShowtime)
 
