@@ -55,19 +55,12 @@ func main() {
 	h := handler.New(mongoClient.Database("cinema"), redisClient, hub, auditHub)
 
 	// ----- Lock-expiry reaper -----
-	// Runs in the background for the lifetime of the process, reclaiming
-	// seats whose Redis lock expired without payment (see
-	// internal/reaper for why this is needed).
 	reaperCtx, stopReaper := context.WithCancel(context.Background())
 	defer stopReaper()
 	rp := reaper.New(h.Seats, h.Users, h.Audit, redisClient, hub, auditHub)
 	go rp.Run(reaperCtx)
 
 	// ----- Booking events consumer (Message Queue) -----
-	// Booking confirmation publishes to a Redis Stream instead of doing
-	// notification work inline; this consumer processes those events in
-	// the background. See internal/mq for why Redis Streams over adding a
-	// new broker.
 	if err := mq.EnsureConsumerGroup(context.Background(), redisClient); err != nil {
 		log.Fatal("failed to set up booking_events consumer group: ", err)
 	}
@@ -131,20 +124,11 @@ func main() {
 	r.GET("/admin/audit-logs", auth.RequireAuth(), auth.RequireRole(model.RoleAdmin), h.ListAuditLogs)
 	r.PUT("/admin/users/:id/role", auth.RequireAuth(), auth.RequireRole(model.RoleAdmin), h.UpdateUserRole)
 
-	// Dev/demo-only: wipes all Mongo collections and flushes Redis.
 	r.DELETE("/admin/reset", auth.RequireAuth(), auth.RequireRole(model.RoleAdmin), h.ResetAll)
 
-	// Real-time seat map: clients connect here per showtime and receive a
-	// SeatUpdate message every time a seat's status changes.
 	r.GET("/ws/showtimes/:showtimeId", h.WatchSeats)
-
-	// Real-time admin audit log stream. Auth is verified manually inside
-	// the handler via ?token= (see WatchAuditLogs) since browsers can't
-	// set the Authorization header on a WebSocket upgrade request — no
-	// RequireAuth/RequireRole middleware here on purpose.
 	r.GET("/ws/admin/audit-logs", h.WatchAuditLogs)
 
-	// Start the server last, since it blocks and never returns
 	r.Run()
 } 
  

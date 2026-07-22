@@ -207,7 +207,7 @@ func (h *Handler) LockSeat(c *gin.Context) {
 	h.broadcastSeatStatus(seat.ShowtimeID.Hex(), seatID, seat.SeatCode, model.SeatLocked)
 
 	c.JSON(http.StatusOK, gin.H{
-		"message":    "seat locked for 1 minute",
+		"message":    "seat locked for 5 minutes",
 		"seat_id":    seatID,
 		"expires_at": expiresAt,
 	})

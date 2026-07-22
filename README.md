@@ -17,7 +17,7 @@ never zero, never more than one.**
 MongoDB could enforce this too (e.g. a unique index on `(showtime_id,
 seat_code)` plus a status check), but a seat hold isn't just "who wrote
 first" — it's a **temporary claim with a deadline**: a user selects a seat,
-gets a fixed window to pay (currently `SeatLockTTL`, 1 minute), and if they don't, the seat must free up
+gets a fixed window to pay (currently `SeatLockTTL`, 5 minutes), and if they don't, the seat must free up
 automatically without anyone having to poll for it. That's exactly what
 Redis's `SET key value NX PX <ttl>` gives for free — an atomic
 acquire-with-expiry in a single round trip. Reimplementing that TTL

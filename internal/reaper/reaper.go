@@ -126,7 +126,7 @@ func (r *Reaper) reclaim(ctx context.Context, seat model.Seat) {
 		UserID:    seat.LockedBy,
 		SeatID:    &seat.ID,
 		SeatCode:  seat.SeatCode,
-		Message:   "seat lock expired without payment within 1 minute; seat released",
+		Message:   "seat lock expired without payment within 5 minutes; seat released",
 		CreatedAt: now,
 	}
 	if seat.LockedBy != nil {

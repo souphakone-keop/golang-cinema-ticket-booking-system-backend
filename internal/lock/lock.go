@@ -14,7 +14,7 @@ var ErrSeatAlreadyLocked = errors.New("seat is currently locked by another user"
 // Exported (was a private const in the original single-file version) so the
 // handler package can reuse the same value instead of hardcoding it
 // in multiple places.
-const SeatLockTTL = 1 * time.Minute
+const SeatLockTTL = 5 * time.Minute
 
 // releaseScript runs atomically on Redis: only delete the key if its value
 // still matches our token. This prevents a subtle bug where:
