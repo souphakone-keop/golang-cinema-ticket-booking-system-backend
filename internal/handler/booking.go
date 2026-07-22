@@ -151,6 +151,7 @@ func (h *Handler) ConfirmBooking(c *gin.Context) {
 		return
 	}
 	bookingOID := result.InsertedID.(bson.ObjectID)
+	bookingUserName := h.userName(c.Request.Context(), userOID)
 
 	// Release the Redis lock and mark each seat BOOKED permanently
 	for i, seatID := range input.SeatIDs {
@@ -165,11 +166,13 @@ func (h *Handler) ConfirmBooking(c *gin.Context) {
 			},
 		)
 
-		h.Audit.InsertOne(c.Request.Context(), model.AuditLog{
+		h.logAudit(c.Request.Context(), model.AuditLog{
 			EventType: model.EventBookingSuccess,
 			UserID:    &userOID,
+			UserName:  bookingUserName,
 			BookingID: &bookingOID,
 			SeatID:    &seatOID,
+			SeatCode:  seatByID[seatOID].SeatCode,
 			Message:   "booking confirmed successfully",
 			CreatedAt: now,
 		})

@@ -167,10 +167,12 @@ func (h *Handler) LockSeat(c *gin.Context) {
 	// actually prevents double booking under concurrent requests.
 	if err := lock.AcquireSeatLock(c.Request.Context(), h.Redis, seatID, userID); err != nil {
 		// Log the failed attempt for the Audit Log requirement
-		h.Audit.InsertOne(c.Request.Context(), model.AuditLog{
+		h.logAudit(c.Request.Context(), model.AuditLog{
 			EventType: model.EventSystemError,
 			UserID:    &userOID,
+			UserName:  h.userName(c.Request.Context(), userOID),
 			SeatID:    &seatOID,
+			SeatCode:  seat.SeatCode,
 			Message:   "lock fail: seat already locked by another user",
 			CreatedAt: time.Now(),
 		})
@@ -205,14 +207,14 @@ func (h *Handler) LockSeat(c *gin.Context) {
 	h.broadcastSeatStatus(seat.ShowtimeID.Hex(), seatID, seat.SeatCode, model.SeatLocked)
 
 	c.JSON(http.StatusOK, gin.H{
-		"message":    "seat locked for 5 minutes",
+		"message":    "seat locked for 1 minute",
 		"seat_id":    seatID,
 		"expires_at": expiresAt,
 	})
 }
 
 // UnlockSeat handles POST /seats/:seatId/unlock — releases a lock early
-// (e.g. user changes their mind before the 5 minute TTL runs out).
+// (e.g. user changes their mind before the SeatLockTTL runs out).
 func (h *Handler) UnlockSeat(c *gin.Context) {
 	seatID := c.Param("seatId")
 	seatOID, err := bson.ObjectIDFromHex(seatID)
@@ -252,13 +254,15 @@ func (h *Handler) UnlockSeat(c *gin.Context) {
 	auditEntry := model.AuditLog{
 		EventType: model.EventSeatReleased,
 		SeatID:    &seatOID,
+		SeatCode:  seat.SeatCode,
 		Message:   "seat released by user before payment",
 		CreatedAt: now,
 	}
 	if uidErr == nil {
 		auditEntry.UserID = &userOID
+		auditEntry.UserName = h.userName(c.Request.Context(), userOID)
 	}
-	h.Audit.InsertOne(c.Request.Context(), auditEntry)
+	h.logAudit(c.Request.Context(), auditEntry)
 
 	h.broadcastSeatStatus(seat.ShowtimeID.Hex(), seatID, seat.SeatCode, model.SeatAvailable)
 

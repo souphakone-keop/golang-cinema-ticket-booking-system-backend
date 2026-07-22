@@ -23,7 +23,7 @@ const pollInterval = 10 * time.Second
 
 // Reaper periodically finds seats that are still marked LOCKED in MongoDB
 // after their Redis lock has actually expired (i.e. the user never paid
-// within the 5 minute window), reverts them to AVAILABLE, records a
+// within the lock's TTL window), reverts them to AVAILABLE, records a
 // BOOKING_TIMEOUT audit log entry, and broadcasts the change over
 // WebSocket so seat maps update live.
 //
@@ -34,14 +34,16 @@ const pollInterval = 10 * time.Second
 // the real lock, but wrong for what users see on the seat map and for the
 // Audit Log requirement).
 type Reaper struct {
-	Seats *mongo.Collection
-	Audit *mongo.Collection
-	Redis *redis.Client
-	Hub   *ws.Hub
+	Seats    *mongo.Collection
+	Users    *mongo.Collection
+	Audit    *mongo.Collection
+	Redis    *redis.Client
+	Hub      *ws.Hub
+	AuditHub *ws.AuditHub
 }
 
-func New(seats, audit *mongo.Collection, redisClient *redis.Client, hub *ws.Hub) *Reaper {
-	return &Reaper{Seats: seats, Audit: audit, Redis: redisClient, Hub: hub}
+func New(seats, users, audit *mongo.Collection, redisClient *redis.Client, hub *ws.Hub, auditHub *ws.AuditHub) *Reaper {
+	return &Reaper{Seats: seats, Users: users, Audit: audit, Redis: redisClient, Hub: hub, AuditHub: auditHub}
 }
 
 // Run blocks, sweeping every pollInterval until ctx is cancelled. Call it
@@ -119,13 +121,34 @@ func (r *Reaper) reclaim(ctx context.Context, seat model.Seat) {
 		return
 	}
 
-	r.Audit.InsertOne(ctx, model.AuditLog{
+	entry := model.AuditLog{
 		EventType: model.EventBookingTimeout,
 		UserID:    seat.LockedBy,
 		SeatID:    &seat.ID,
-		Message:   "seat lock expired without payment within 5 minutes; seat released",
+		SeatCode:  seat.SeatCode,
+		Message:   "seat lock expired without payment within 1 minute; seat released",
 		CreatedAt: now,
-	})
+	}
+	if seat.LockedBy != nil {
+		var user model.User
+		if err := r.Users.FindOne(ctx, bson.M{"_id": *seat.LockedBy}).Decode(&user); err == nil {
+			entry.UserName = user.Name
+		}
+	}
+	if _, err := r.Audit.InsertOne(ctx, entry); err == nil && r.AuditHub != nil {
+		update := ws.AuditLogUpdate{
+			EventType: string(entry.EventType),
+			Message:   entry.Message,
+			UserName:  entry.UserName,
+			SeatID:    seatID,
+			SeatCode:  entry.SeatCode,
+			CreatedAt: entry.CreatedAt.Format(time.RFC3339),
+		}
+		if entry.UserID != nil {
+			update.UserID = entry.UserID.Hex()
+		}
+		r.AuditHub.Broadcast(update)
+	}
 
 	if r.Hub != nil {
 		r.Hub.Broadcast(seat.ShowtimeID.Hex(), ws.SeatUpdate{

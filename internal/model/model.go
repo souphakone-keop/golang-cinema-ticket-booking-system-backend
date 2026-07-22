@@ -106,8 +106,14 @@ type AuditLog struct {
 	ID        bson.ObjectID  `bson:"_id,omitempty" json:"id"`
 	EventType EventType      `bson:"event_type" json:"event_type"`
 	UserID    *bson.ObjectID `bson:"user_id,omitempty" json:"user_id,omitempty"`
+	// UserName is denormalized (copied in at write time, not joined at read
+	// time) so it's still available for events like BOOKING_TIMEOUT and
+	// SEAT_RELEASED that never produce a Booking record to join against.
+	UserName  string         `bson:"user_name,omitempty" json:"user_name,omitempty"`
 	BookingID *bson.ObjectID `bson:"booking_id,omitempty" json:"booking_id,omitempty"`
 	SeatID    *bson.ObjectID `bson:"seat_id,omitempty" json:"seat_id,omitempty"`
-	Message   string         `bson:"message" json:"message"`
-	CreatedAt time.Time      `bson:"created_at" json:"created_at"`
+	// SeatCode is denormalized the same way as UserName, for the same reason.
+	SeatCode  string    `bson:"seat_code,omitempty" json:"seat_code,omitempty"`
+	Message   string    `bson:"message" json:"message"`
+	CreatedAt time.Time `bson:"created_at" json:"created_at"`
 }

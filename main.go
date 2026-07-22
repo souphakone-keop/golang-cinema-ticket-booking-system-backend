@@ -48,10 +48,11 @@ func main() {
 	defer redisClient.Close()
 	log.Println("connected to Redis")
 
-	// ----- WebSocket hub -----
+	// ----- WebSocket hubs -----
 	hub := ws.NewHub()
+	auditHub := ws.NewAuditHub()
 
-	h := handler.New(mongoClient.Database("cinema"), redisClient, hub)
+	h := handler.New(mongoClient.Database("cinema"), redisClient, hub, auditHub)
 
 	// ----- Lock-expiry reaper -----
 	// Runs in the background for the lifetime of the process, reclaiming
@@ -59,7 +60,7 @@ func main() {
 	// internal/reaper for why this is needed).
 	reaperCtx, stopReaper := context.WithCancel(context.Background())
 	defer stopReaper()
-	rp := reaper.New(h.Seats, h.Audit, redisClient, hub)
+	rp := reaper.New(h.Seats, h.Users, h.Audit, redisClient, hub, auditHub)
 	go rp.Run(reaperCtx)
 
 	// ----- Booking events consumer (Message Queue) -----
@@ -136,6 +137,12 @@ func main() {
 	// Real-time seat map: clients connect here per showtime and receive a
 	// SeatUpdate message every time a seat's status changes.
 	r.GET("/ws/showtimes/:showtimeId", h.WatchSeats)
+
+	// Real-time admin audit log stream. Auth is verified manually inside
+	// the handler via ?token= (see WatchAuditLogs) since browsers can't
+	// set the Authorization header on a WebSocket upgrade request — no
+	// RequireAuth/RequireRole middleware here on purpose.
+	r.GET("/ws/admin/audit-logs", h.WatchAuditLogs)
 
 	// Start the server last, since it blocks and never returns
 	r.Run()
