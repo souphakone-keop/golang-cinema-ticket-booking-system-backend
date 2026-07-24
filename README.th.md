@@ -1,10 +1,37 @@
 # Cinema Ticket Booking System — Backend (ภาษาไทย)
 
-Backend ระบบจองตั๋วหนัง เขียนด้วย Go + Gin + MongoDB + Redis รองรับผังที่นั่งแบบ
-real-time (WebSocket), auth ด้วย Google/JWT, async message queue สำหรับ
-booking events (Redis Streams), และ admin dashboard
+Backend API สำหรับระบบจองตั๋วหนัง เขียนด้วยภาษา Go โชว์ผังที่นั่งแบบ real-time
+(ผ่าน WebSocket) ให้ผู้ใช้ล็อกอินด้วย Google หรืออีเมล/รหัสผ่าน และมี admin
+dashboard ให้แอดมินจัดการหนัง รอบฉาย และการจอง
 
-วิธีรัน local/Docker ดูที่ `README.Docker.md`
+**เทคโนโลยีที่ใช้:** Go, [Gin](https://gin-gonic.com/) (HTTP framework),
+MongoDB (ฐานข้อมูลหลัก), Redis (ล็อกที่นั่ง + message queue)
+
+👉 ถ้าต้องการรันโปรเจกต์จริงบนเครื่อง local หรือผ่าน Docker ดูที่
+[`README.Docker.th.md`](README.Docker.th.md) — ไฟล์นี้เน้นอธิบายว่าระบบ
+ออกแบบมาอย่างไรและทำไม
+
+(Read the English version at [`README.md`](README.md))
+
+## สารบัญ
+
+1. [ขั้นตอนการจองที่นั่ง 1 ครั้ง แบบครบวงจร](#ขั้นตอนการจองที่นั่ง-1-ครั้ง-แบบครบวงจร)
+2. [Lock Strategy](#lock-strategy) — โจทย์หลักที่ระบบนี้ต้องแก้
+3. [Message Queue](#message-queue)
+4. [Auth](#auth)
+5. [Admin Dashboard](#admin-dashboard)
+6. [API Endpoints](#api-endpoints) — รายการ route ทั้งหมด
+
+## ขั้นตอนการจองที่นั่ง 1 ครั้ง แบบครบวงจร
+
+1. ผู้ใช้เปิดหน้ารอบฉาย → ผังที่นั่งโหลดผ่าน WebSocket และอัปเดตแบบ real-time
+   ทันทีที่คนอื่น lock/release/จองที่นั่ง
+2. ผู้ใช้กดเลือกที่นั่ง → `POST /seats/:seatId/lock` จองที่นั่งนั้นให้เป็นของ
+   เขาชั่วคราว 5 นาที (ดู [Lock Strategy](#lock-strategy))
+3. ผู้ใช้จ่ายเงิน → `POST /bookings/confirm` เช็คซ้ำว่า lock ยังเป็นของเขาอยู่
+   จริง แล้วเปลี่ยนที่นั่งเป็น `BOOKED` แบบถาวร
+4. ถ้าไม่จ่ายเงิน ระบบพื้นหลังจะปล่อยที่นั่งกลับมาเองอัตโนมัติหลังผ่านไป 5 นาที
+   (ดู [reaper](#ถ้าไม่มีใครจ่ายเงิน-internalreaper))
 
 ## Lock Strategy
 
@@ -153,3 +180,70 @@ Background consumer (เริ่มทำงานใน `main.go` ใช้ pa
 server แต่คือ lock conflict ระหว่างผู้ใช้ 2 คนที่จองพร้อมกัน แต่ละ entry
 ยังถูก broadcast แบบ live ให้ admin ผ่าน audit WebSocket hub (`AuditHub`)
 ด้วย
+
+## API Endpoints
+
+🔒 = ต้องแนบ `Authorization: Bearer <jwt>` มาด้วย, 🔒👑 = ต้องเป็น role `ADMIN` ด้วย
+
+### Auth
+
+| Method | Path | คำอธิบาย |
+| --- | --- | --- |
+| POST | `/auth/google` | ล็อกอินด้วย Google ID token |
+| POST | `/auth/login` | ล็อกอินด้วยอีเมล + รหัสผ่าน |
+
+### Users
+
+| Method | Path | คำอธิบาย |
+| --- | --- | --- |
+| POST | `/users` | สมัครสมาชิกใหม่ |
+| GET | `/users` | ดูรายชื่อผู้ใช้ทั้งหมด |
+| GET | `/users/:id` | ดูข้อมูลผู้ใช้คนเดียว |
+| PUT 🔒 | `/users/:id` | แก้ไขข้อมูลผู้ใช้ |
+| DELETE | `/users/:id` | ลบผู้ใช้ |
+
+### Movies
+
+| Method | Path | คำอธิบาย |
+| --- | --- | --- |
+| POST 🔒👑 | `/movies` | เพิ่มหนังใหม่ |
+| GET | `/movies` | ดูรายชื่อหนังทั้งหมด |
+| PUT 🔒👑 | `/movies/:id` | แก้ไขข้อมูลหนัง |
+| DELETE 🔒👑 | `/movies/:id` | ลบหนัง |
+
+### Showtimes (รอบฉาย)
+
+| Method | Path | คำอธิบาย |
+| --- | --- | --- |
+| POST 🔒👑 | `/showtimes` | สร้างรอบฉาย |
+| POST 🔒👑 | `/showtimes/bulk` | สร้างหลายรอบฉายพร้อมกัน |
+| GET | `/showtimes` | ดูรายการรอบฉาย |
+| DELETE 🔒👑 | `/showtimes/:id` | ลบรอบฉาย |
+
+### Seats & Booking (ที่นั่งและการจอง)
+
+| Method | Path | คำอธิบาย |
+| --- | --- | --- |
+| POST | `/seats` | สร้างที่นั่ง 1 ที่ |
+| POST 🔒👑 | `/showtimes/:showtimeId/seats/generate` | สร้างผังที่นั่งทั้งหมดของรอบฉายอัตโนมัติ |
+| GET | `/showtimes/:showtimeId/seats` | ดูผังที่นั่งของรอบฉาย |
+| POST 🔒 | `/seats/:seatId/lock` | จองที่นั่งไว้ชั่วคราว 5 นาที |
+| POST 🔒 | `/seats/:seatId/unlock` | ปล่อยที่นั่งที่ตัวเองถืออยู่ |
+| POST 🔒 | `/bookings/confirm` | จ่ายเงินและยืนยันที่นั่งที่ล็อกไว้ทั้งหมด |
+| GET 🔒 | `/bookings/me` | ดูรายการจองของตัวเอง |
+
+### Admin
+
+| Method | Path | คำอธิบาย |
+| --- | --- | --- |
+| GET 🔒👑 | `/admin/bookings` | ดู/filter การจองทั้งหมด |
+| GET 🔒👑 | `/admin/audit-logs` | ดู/filter audit log |
+| PUT 🔒👑 | `/admin/users/:id/role` | เปลี่ยน role ของผู้ใช้ |
+| DELETE 🔒👑 | `/admin/reset` | ล้างข้อมูลทั้งหมด (dev/demo เท่านั้น) |
+
+### Real-time (WebSocket)
+
+| Path | คำอธิบาย |
+| --- | --- |
+| `/ws/showtimes/:showtimeId` | อัปเดตผังที่นั่งแบบ real-time ของรอบฉายนั้น |
+| `/ws/admin/audit-logs` | audit log แบบ live (สำหรับ admin dashboard) |

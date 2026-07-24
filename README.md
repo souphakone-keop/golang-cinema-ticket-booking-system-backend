@@ -1,10 +1,37 @@
 # Cinema Ticket Booking System — Backend
 
-Go + Gin + MongoDB + Redis backend for a cinema seat booking system with
-real-time seat maps (WebSocket), Google/JWT auth, an async booking-events
-queue (Redis Streams), and an admin dashboard.
+A backend API for booking movie tickets, written in Go. It shows a live
+seat map (via WebSocket), lets users log in with Google or email/password,
+and gives admins a dashboard to manage movies, showtimes, and bookings.
 
-For running the app locally/in Docker, see `README.Docker.md`.
+**Tech stack:** Go, [Gin](https://gin-gonic.com/) (HTTP framework), MongoDB
+(main database), Redis (seat locking + message queue).
+
+👉 To actually run the project locally or with Docker, see
+[`README.Docker.md`](README.Docker.md) — this file focuses on how the
+system is designed and why.
+
+(อ่านเวอร์ชันภาษาไทยได้ที่ [`README.th.md`](README.th.md))
+
+## Table of Contents
+
+1. [How booking a seat works, end to end](#how-booking-a-seat-works-end-to-end)
+2. [Lock Strategy](#lock-strategy) — the core hard problem this system solves
+3. [Message Queue](#message-queue)
+4. [Auth](#auth)
+5. [Admin Dashboard](#admin-dashboard)
+6. [API Endpoints](#api-endpoints) — full route list
+
+## How booking a seat works, end to end
+
+1. User opens a showtime → seat map loads over WebSocket, updates live as
+   other people lock/release/book seats.
+2. User clicks a seat → `POST /seats/:seatId/lock` reserves it for them for
+   5 minutes (see [Lock Strategy](#lock-strategy)).
+3. User pays → `POST /bookings/confirm` double-checks the lock is still
+   theirs, then permanently marks the seat `BOOKED`.
+4. If they never pay, a background job frees the seat automatically after
+   5 minutes (see the [reaper](#what-happens-if-nobody-pays-internalreaper)).
 
 ## Lock Strategy
 
@@ -158,3 +185,70 @@ collection, queryable via `GET /admin/audit-logs`:
 schema — it doesn't indicate an actual server fault, just a lock
 conflict between two concurrent users. Each entry is also pushed live to
 admins over the audit WebSocket hub (`AuditHub`).
+
+## API Endpoints
+
+🔒 = requires `Authorization: Bearer <jwt>`. 🔒👑 = also requires `role: ADMIN`.
+
+### Auth
+
+| Method | Path | Description |
+| --- | --- | --- |
+| POST | `/auth/google` | Log in with a Google ID token |
+| POST | `/auth/login` | Log in with email + password |
+
+### Users
+
+| Method | Path | Description |
+| --- | --- | --- |
+| POST | `/users` | Register a new user |
+| GET | `/users` | List all users |
+| GET | `/users/:id` | Get one user |
+| PUT 🔒 | `/users/:id` | Update a user |
+| DELETE | `/users/:id` | Delete a user |
+
+### Movies
+
+| Method | Path | Description |
+| --- | --- | --- |
+| POST 🔒👑 | `/movies` | Create a movie |
+| GET | `/movies` | List movies |
+| PUT 🔒👑 | `/movies/:id` | Update a movie |
+| DELETE 🔒👑 | `/movies/:id` | Delete a movie |
+
+### Showtimes
+
+| Method | Path | Description |
+| --- | --- | --- |
+| POST 🔒👑 | `/showtimes` | Create a showtime |
+| POST 🔒👑 | `/showtimes/bulk` | Create many showtimes at once |
+| GET | `/showtimes` | List showtimes |
+| DELETE 🔒👑 | `/showtimes/:id` | Delete a showtime |
+
+### Seats & Booking
+
+| Method | Path | Description |
+| --- | --- | --- |
+| POST | `/seats` | Create a single seat |
+| POST 🔒👑 | `/showtimes/:showtimeId/seats/generate` | Auto-generate the seat map for a showtime |
+| GET | `/showtimes/:showtimeId/seats` | List seats for a showtime |
+| POST 🔒 | `/seats/:seatId/lock` | Reserve a seat for 5 minutes |
+| POST 🔒 | `/seats/:seatId/unlock` | Release a seat you're holding |
+| POST 🔒 | `/bookings/confirm` | Pay for and confirm all currently-locked seats |
+| GET 🔒 | `/bookings/me` | List my own bookings |
+
+### Admin
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET 🔒👑 | `/admin/bookings` | List/filter all bookings |
+| GET 🔒👑 | `/admin/audit-logs` | List/filter audit log entries |
+| PUT 🔒👑 | `/admin/users/:id/role` | Change a user's role |
+| DELETE 🔒👑 | `/admin/reset` | Wipe all data (dev/demo only) |
+
+### Real-time (WebSocket)
+
+| Path | Description |
+| --- | --- |
+| `/ws/showtimes/:showtimeId` | Live seat-map updates for a showtime |
+| `/ws/admin/audit-logs` | Live audit log feed (admin dashboard) |
